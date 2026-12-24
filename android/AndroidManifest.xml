@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- targetSdkVersion stays at 33: from 34 on, the service needs a foregroundServiceType, which the aapt and android-23 jar from apt don't know. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.earswitch.duo" android:versionCode="2" android:versionName="2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.earswitch.duo" android:versionCode="3" android:versionName="3">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
   <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
   <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>

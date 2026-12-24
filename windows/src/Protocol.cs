@@ -11,6 +11,7 @@ namespace EarSwitch
     ///   LIST              -> OK [TAB MAC=1|0]...   (1 = headphones connected on this side)
     ///   CONNECT MAC       -> OK | ERR reason
     ///   DISCONNECT MAC    -> OK | ERR reason
+    ///   RELEASE MAC       -> OK | ERR reason   (laptop only: disconnect here and on the other phones)
     /// The Android copy is android/src/app/earswitch/Protocol.java; keep them the same.
     /// </summary>
     public static class Protocol

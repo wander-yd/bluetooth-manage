@@ -18,24 +18,29 @@ public static class Tests
     private class Fake : IHeadphoneControl, IPhoneLink
     {
         public List<string> Steps = new List<string>();
-        public string ConnectError, DisconnectError;
+        public string ConnectError;
         public Dictionary<string, string> Phone = new Dictionary<string, string>();
         public bool PhoneAway;
         public List<Headphones> List()
         {
             return new List<Headphones> { new Headphones { Address = 0x0102030405FF, Connected = true, Name = "a" }, new Headphones { Address = 1, Name = "b" } };
         }
-        public string Connect(long a) { Steps.Add("local connect"); return ConnectError; }
-        public string Disconnect(long a) { Steps.Add("local disconnect"); return DisconnectError; }
-        public string Request(string line)
+        public string Connect(long a) { lock (Steps) Steps.Add("local connect"); return ConnectError; }
+        public string Disconnect(long a) { lock (Steps) Steps.Add("local disconnect"); return null; }
+        public string Request(long phone, string line)
         {
             if (PhoneAway) throw new IOException("away");
             string verb = line.Split(' ')[0];
-            Steps.Add("phone " + verb);
+            lock (Steps) Steps.Add("phone" + phone + " " + verb);
             string r;
             return Phone.TryGetValue(verb, out r) ? r : "OK";
         }
     }
+
+    private static readonly Phone first = new Phone { Address = 1, Name = "P1" }, second = new Phone { Address = 2, Name = "P2" };
+    private static Switcher Two(Fake f) { return new Switcher(f, f, delegate { return new List<Phone> { first, second }; }); }
+    /// <summary>Steps that run at the same time have no fixed order, so compare them sorted.</summary>
+    private static string Sorted(Fake f) { f.Steps.Sort(string.CompareOrdinal); return string.Join(",", f.Steps); }
 
     public static int Main()
     {
@@ -59,21 +64,34 @@ public static class Tests
         Headphones h = new Headphones { Address = 1, Name = "H" };
         bool ok;
         f = new Fake();
-        new Switcher(f, f).ToLaptop(h, out ok);
-        Same("True phone DISCONNECT,local connect", ok + " " + string.Join(",", f.Steps), "to laptop");
+        Two(f).ToLaptop(h, out ok);
+        Same("local connect", f.Steps[f.Steps.Count - 1], "to laptop: phones let go first");
+        Same("True local connect,phone1 DISCONNECT,phone2 DISCONNECT", ok + " " + Sorted(f), "to laptop");
         f = new Fake { PhoneAway = true };
-        new Switcher(f, f).ToLaptop(h, out ok);
+        Two(f).ToLaptop(h, out ok);
         Same("True local connect", ok + " " + string.Join(",", f.Steps), "to laptop, phone away");
         f = new Fake();
-        new Switcher(f, f).ToPhone(h, out ok);
-        Same("True phone PING,local disconnect,phone CONNECT", ok + " " + string.Join(",", f.Steps), "to phone");
+        Two(f).ToPhone(h, first, out ok);
+        Same("phone1 PING", f.Steps[0], "to phone: check first");
+        Same("phone1 CONNECT", f.Steps[f.Steps.Count - 1], "to phone: connect last");
+        Same("True local disconnect,phone1 CONNECT,phone1 PING,phone2 DISCONNECT", ok + " " + Sorted(f), "to phone");
         f = new Fake { PhoneAway = true };
-        new Switcher(f, f).ToPhone(h, out ok);
+        Two(f).ToPhone(h, first, out ok);
         Same("False ", ok + " " + string.Join(",", f.Steps), "to phone, phone away: laptop keeps them");
         f = new Fake();
         f.Phone["CONNECT"] = "ERR x";
-        Same("電腦已斷開，但手機沒連上：x", new Switcher(f, f).ToPhone(h, out ok), "phone refused");
+        Same("電腦已斷開，但 P1 沒連上：x", Two(f).ToPhone(h, first, out ok), "phone refused");
         Same(false, ok, "phone refused result");
+
+        f = new Fake();
+        Same("OK", Two(f).Answer("RELEASE 01:02:03:04:05:FF", 1), "release");
+        Same("local disconnect,phone2 DISCONNECT", Sorted(f), "release reaches the other phone, not the caller");
+        f = new Fake();
+        Same("OK", Two(f).Answer("CONNECT 01:02:03:04:05:FF", 2), "connect from phone");
+        Same("phone1 DISCONNECT,local connect", string.Join(",", f.Steps), "other phone lets go before the laptop connects");
+        f = new Fake();
+        Two(f).Answer("DISCONNECT 01:02:03:04:05:FF", 1);
+        Same("local disconnect", string.Join(",", f.Steps), "plain disconnect leaves the other phone alone");
 
         string stereo = @"{2}.\\?\bthenum#{0000110b-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0d58#7&1a2b3c4d&0&94db56aabbcc_c00000000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\src";
         string hands = @"{2}.\\?\bthhfenum#bthhfpaudio#8&1234abcd&0&97#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\hfp";

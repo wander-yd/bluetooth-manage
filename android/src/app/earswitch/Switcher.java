@@ -14,7 +14,8 @@ final class Switcher {
 
     String toPhone(String mac) {
         // The laptop may be off, and then it isn't holding the headphones, so carry on without it.
-        String laptopProblem = ask("DISCONNECT " + mac);
+        // RELEASE also makes it pass the request on to the other phones.
+        String laptopProblem = ask("RELEASE " + mac);
         String error = local.connect(mac);
         if (error == null) return null;
         return error + (laptopProblem == null ? "" : "\n電腦：" + laptopProblem);

@@ -93,17 +93,11 @@ namespace EarSwitch
         }
     }
 
-    /// <summary>Calls the phone app.</summary>
+    /// <summary>Calls the phone app on one phone.</summary>
     public class PhoneClient : IPhoneLink
     {
-        private readonly Func<long> phoneAddress;
-
-        public PhoneClient(Func<long> phoneAddress) { this.phoneAddress = phoneAddress; }
-
-        public string Request(string line)
+        public string Request(long address, string line)
         {
-            long address = phoneAddress();
-            if (address == 0) throw new NoPhoneChosenException();
             using (Socket s = Bluetooth.NewSocket())
             {
                 s.ReceiveTimeout = 40000;
@@ -113,7 +107,7 @@ namespace EarSwitch
                 {
                     Bluetooth.WriteLine(stream, line);
                     string answer = Bluetooth.ReadLine(stream);
-                    Log.Write("phone " + line + " -> " + answer);
+                    Log.Write("phone " + Protocol.FormatMac(address) + " " + line + " -> " + answer);
                     return answer;
                 }
             }

@@ -50,7 +50,7 @@ public class Tests {
 
         f = new Fake();
         same(null, new Switcher(f, f).toPhone(mac), "to phone");
-        same("[laptop DISCONNECT, local connect]", f.steps.toString(), "to phone steps");
+        same("[laptop RELEASE, local connect]", f.steps.toString(), "to phone steps");
         f = new Fake(); f.away = true;
         same(null, new Switcher(f, f).toPhone(mac), "to phone, laptop away");
         f = new Fake();

@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("耳機切換")]
 [assembly: AssemblyProduct("耳機切換")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
 
 namespace EarSwitch
 {
@@ -67,7 +67,7 @@ namespace EarSwitch
     public class Tray : ApplicationContext
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private readonly string phoneFile = Path.Combine(Log.Folder, "phone.txt");
+        private readonly string phonesFile = Path.Combine(Log.Folder, "phones.txt");
         private readonly NotifyIcon icon;
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly AudioDevices audio = new AudioDevices();
@@ -75,13 +75,14 @@ namespace EarSwitch
         private readonly LaptopServer server;
         private readonly SynchronizationContext ui;
         private readonly object busy = new object();
-        private long phone;
+        /// <summary>The phones ticked in the menu. Null until something was ticked: then every paired phone counts.</summary>
+        private HashSet<long> chosenPhones;
 
         public Tray()
         {
             ui = new WindowsFormsSynchronizationContext();
-            phone = LoadPhone();
-            switcher = new Switcher(audio, new PhoneClient(delegate { return CurrentPhone(); }));
+            chosenPhones = LoadPhones();
+            switcher = new Switcher(audio, new PhoneClient(), delegate { return Phones(Radio.Paired()); });
             server = new LaptopServer(Answer);
             icon = new NotifyIcon();
             icon.Icon = DrawIcon();
@@ -121,13 +122,18 @@ namespace EarSwitch
                 all = new List<Headphones>();
                 paired = new List<PairedDevice>();
             }
+            List<Phone> phones = Phones(paired);
             if (all.Count == 0) AddLabel("找不到已配對的藍牙耳機");
             foreach (Headphones h in all)
             {
                 Headphones chosen = h;
                 AddLabel(h.Name.Replace("&", "&&") + (h.Connected ? "（連著電腦）" : "（沒連電腦）"));
                 Add("　切到電腦", delegate { Work(delegate(out bool ok) { return switcher.ToLaptop(chosen, out ok); }); });
-                Add("　切到手機", delegate { Work(delegate(out bool ok) { return switcher.ToPhone(chosen, out ok); }); });
+                foreach (Phone p in phones)
+                {
+                    Phone to = p;
+                    Add("　切到 " + to.Name.Replace("&", "&&"), delegate { Work(delegate(out bool ok) { return switcher.ToPhone(chosen, to, out ok); }); });
+                }
                 if (h.Connected) Add("　只斷開電腦", delegate
                 {
                     Work(delegate(out bool ok)
@@ -140,20 +146,22 @@ namespace EarSwitch
                 menu.Items.Add(new ToolStripSeparator());
             }
 
-            ToolStripMenuItem phones = new ToolStripMenuItem("我的手機");
-            long current = CurrentPhone();
+            ToolStripMenuItem choose = new ToolStripMenuItem("我的手機（可選多部）");
+            // Some phones don't tell Windows that they are phones, so everything that isn't headphones can be ticked.
+            paired.Sort(delegate(PairedDevice a, PairedDevice b) { return b.IsPhone.CompareTo(a.IsPhone); });
             foreach (PairedDevice d in paired)
             {
-                if (!d.IsPhone && d.Address != current) continue;
                 long address = d.Address;
-                ToolStripMenuItem item = new ToolStripMenuItem(d.Name.Replace("&", "&&"));
-                item.Checked = address == current;
-                item.Click += delegate { SavePhone(address); };
-                phones.DropDownItems.Add(item);
+                if (all.Exists(delegate(Headphones h) { return h.Address == address; })) continue;
+                ToolStripMenuItem item = new ToolStripMenuItem(NameOf(d).Replace("&", "&&"));
+                bool ticked = phones.Exists(delegate(Phone p) { return p.Address == address; });
+                item.Checked = ticked;
+                item.Click += delegate { SetPhone(address, !ticked); };
+                choose.DropDownItems.Add(item);
             }
-            if (phones.DropDownItems.Count == 0)
-                phones.DropDownItems.Add(new ToolStripMenuItem("請先在 Windows 藍牙設定配對手機") { Enabled = false });
-            menu.Items.Add(phones);
+            if (choose.DropDownItems.Count > 0) choose.DropDownItems.Add(new ToolStripSeparator());
+            choose.DropDownItems.Add(new ToolStripMenuItem("找不到？打開藍牙設定配對…", null, delegate { Process.Start("ms-settings:bluetooth"); }));
+            menu.Items.Add(choose);
             if (server.Problem != null) AddLabel("手機暫時不能控制：" + server.Problem);
 
             ToolStripMenuItem startup = new ToolStripMenuItem("開機時自動執行");
@@ -195,15 +203,14 @@ namespace EarSwitch
             });
         }
 
-        /// <summary>Answers the phone. A phone that calls is the one the menu should talk to.</summary>
+        /// <summary>Answers the phone. A phone that calls has the app, so it belongs in the menu.</summary>
         private string Answer(string line, long from)
         {
-            if (from != Interlocked.Read(ref phone)) SavePhone(from);
-            bool changes = line.StartsWith("CONNECT ") || line.StartsWith("DISCONNECT ");
-            if (!changes) return Protocol.Answer(line, audio);
+            SetPhone(from, true);
+            if (line == "PING" || line == "LIST") return Protocol.Answer(line, audio);
             // Never wait here: the laptop may itself be waiting for an answer from the phone.
             if (!Monitor.TryEnter(busy)) return "ERR 電腦正在處理上一個動作";
-            try { return Protocol.Answer(line, audio); }
+            try { return switcher.Answer(line, from); }
             catch (Exception e)
             {
                 Log.Write(e.ToString());
@@ -218,38 +225,56 @@ namespace EarSwitch
             ui.Post(delegate { icon.ShowBalloonTip(4000, "耳機切換", text, ok ? ToolTipIcon.Info : ToolTipIcon.Warning); }, null);
         }
 
-        private long CurrentPhone()
+        private static string NameOf(PairedDevice d) { return string.IsNullOrEmpty(d.Name) ? Protocol.FormatMac(d.Address) : d.Name; }
+
+        private List<Phone> Phones(List<PairedDevice> paired)
         {
-            long saved = Interlocked.Read(ref phone);
-            if (saved != 0) return saved;
-            // With several phones paired, guessing could move the headphones to the wrong one.
-            long only = 0;
-            foreach (PairedDevice d in Radio.Paired())
+            List<Phone> phones = new List<Phone>();
+            lock (phonesFile)
             {
-                if (!d.IsPhone) continue;
-                if (only != 0) return 0;
-                only = d.Address;
+                foreach (PairedDevice d in paired)
+                    if (chosenPhones == null ? d.IsPhone : chosenPhones.Contains(d.Address))
+                        phones.Add(new Phone { Address = d.Address, Name = NameOf(d) });
             }
-            return only;
+            return phones;
         }
 
-        private long LoadPhone()
+        private HashSet<long> LoadPhones()
         {
-            long address = 0;
-            try { if (File.Exists(phoneFile)) Protocol.TryParseMac(File.ReadAllText(phoneFile).Trim(), out address); }
-            catch (IOException) { }
-            return address;
-        }
-
-        private void SavePhone(long address)
-        {
-            Interlocked.Exchange(ref phone, address);
             try
             {
-                Directory.CreateDirectory(Log.Folder);
-                File.WriteAllText(phoneFile, Protocol.FormatMac(address));
+                if (!File.Exists(phonesFile)) return null;
+                HashSet<long> saved = new HashSet<long>();
+                long address;
+                foreach (string line in File.ReadAllLines(phonesFile))
+                    if (Protocol.TryParseMac(line.Trim(), out address)) saved.Add(address);
+                return saved;
             }
-            catch (IOException e) { Log.Write("save phone: " + e.Message); }
+            catch (IOException) { return null; }
+        }
+
+        private void SetPhone(long address, bool on)
+        {
+            List<Phone> now = Phones(Radio.Paired());
+            if (now.Exists(delegate(Phone p) { return p.Address == address; }) == on) return;
+            lock (phonesFile)
+            {
+                if (chosenPhones == null)
+                {
+                    chosenPhones = new HashSet<long>();
+                    foreach (Phone p in now) chosenPhones.Add(p.Address);
+                }
+                if (on) chosenPhones.Add(address);
+                else chosenPhones.Remove(address);
+                List<string> lines = new List<string>();
+                foreach (long a in chosenPhones) lines.Add(Protocol.FormatMac(a));
+                try
+                {
+                    Directory.CreateDirectory(Log.Folder);
+                    File.WriteAllLines(phonesFile, lines.ToArray());
+                }
+                catch (IOException e) { Log.Write("save phones: " + e.Message); }
+            }
         }
 
         private static string RunCommand { get { return "\"" + Application.ExecutablePath + "\""; } }

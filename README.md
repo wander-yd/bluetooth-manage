@@ -1,6 +1,6 @@
 # 耳機切換
 
-在 Android 手機和 Windows 電腦之間，一鍵切換藍牙耳機。兩邊都可以操作。
+在一部或多部 Android 手機和 Windows 電腦之間，一鍵切換藍牙耳機。兩邊都可以操作。
 
 - `windows/`：電腦右下角的小程式，C#，不需要安裝，用 Windows 內建的 .NET Framework。
 - `android/`：手機 App，Java，Android 8 以上。
