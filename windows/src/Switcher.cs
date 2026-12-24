@@ -8,6 +8,8 @@ namespace EarSwitch
         string Request(string line);
     }
 
+    public class NoPhoneChosenException : Exception { }
+
     /// <summary>The order of steps for moving headphones from one side to the other. Each method returns the text to show.</summary>
     public class Switcher
     {
@@ -52,6 +54,7 @@ namespace EarSwitch
                 if (answer == "OK" || answer.StartsWith("OK\t")) return null;
                 return answer.StartsWith("ERR ") ? answer.Substring(4) : "回覆不正確";
             }
+            catch (NoPhoneChosenException) { return "請先在選單的「我的手機」選擇要用的手機"; }
             catch (Exception e)
             {
                 Log.Write("phone " + line + ": " + e.Message);

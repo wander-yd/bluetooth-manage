@@ -103,7 +103,7 @@ namespace EarSwitch
         public string Request(string line)
         {
             long address = phoneAddress();
-            if (address == 0) throw new InvalidOperationException("no phone chosen");
+            if (address == 0) throw new NoPhoneChosenException();
             using (Socket s = Bluetooth.NewSocket())
             {
                 s.ReceiveTimeout = 40000;

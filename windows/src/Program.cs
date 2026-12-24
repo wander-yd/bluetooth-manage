@@ -222,9 +222,15 @@ namespace EarSwitch
         {
             long saved = Interlocked.Read(ref phone);
             if (saved != 0) return saved;
+            // With several phones paired, guessing could move the headphones to the wrong one.
+            long only = 0;
             foreach (PairedDevice d in Radio.Paired())
-                if (d.IsPhone) return d.Address;
-            return 0;
+            {
+                if (!d.IsPhone) continue;
+                if (only != 0) return 0;
+                only = d.Address;
+            }
+            return only;
         }
 
         private long LoadPhone()

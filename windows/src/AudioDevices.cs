@@ -23,6 +23,7 @@ namespace EarSwitch
         private class Endpoint
         {
             public long Address;
+            public Guid Container;
             public bool Active;
             public string FriendlyName;
             public string FilterId;
@@ -59,9 +60,9 @@ namespace EarSwitch
         {
             for (int attempt = 1; attempt <= 3; attempt++)
             {
-                if (IsConnected(address)) return null;
+                if (HasSound(address)) return null;
                 if (!Send(address, ReconnectId)) return "電腦找不到這副耳機，請先在 Windows 配對";
-                if (WaitFor(address, true, 7000)) return null;
+                if (WaitForSound(address, 7000)) return null;
                 Log.Write("connect attempt " + attempt + " did not take");
             }
             return "電腦連不上耳機，請確認耳機已開機、在附近，而且沒有被其他裝置佔用";
@@ -70,11 +71,11 @@ namespace EarSwitch
         public string Disconnect(long address)
         {
             bool sent = Send(address, DisconnectId);
-            if (sent && WaitFor(address, false, 4000) && WaitForLinkDown(address, 2000)) return null;
+            if (sent && WaitForDisconnect(address, 4000) && WaitForLinkDown(address, 2000)) return null;
             // Something other than sound still holds the link, or the driver ignored the request.
             if (!LinkUp(address) && !IsConnected(address)) return null;
             Radio.DropLink(address);
-            if (WaitFor(address, false, 4000)) return null;
+            if (WaitForDisconnect(address, 4000)) return null;
             return "電腦無法斷開耳機";
         }
 
@@ -103,10 +104,29 @@ namespace EarSwitch
             return false;
         }
 
-        private static bool WaitFor(long address, bool connected, int milliseconds)
+        /// <summary>Whether music would play: the hands-free side alone is not enough.</summary>
+        private static bool HasSound(long address)
+        {
+            foreach (Endpoint e in Endpoints())
+                if (e.Address == address && e.Active && !e.FilterId.ToLowerInvariant().Contains("bthhfenum")) return true;
+            return false;
+        }
+
+        private static bool WaitForSound(long address, int milliseconds)
         {
             Stopwatch clock = Stopwatch.StartNew();
-            while (IsConnected(address) != connected)
+            while (!HasSound(address))
+            {
+                if (clock.ElapsedMilliseconds > milliseconds) return false;
+                Thread.Sleep(250);
+            }
+            return true;
+        }
+
+        private static bool WaitForDisconnect(long address, int milliseconds)
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            while (IsConnected(address))
             {
                 if (clock.ElapsedMilliseconds > milliseconds) return false;
                 Thread.Sleep(250);
@@ -172,12 +192,8 @@ namespace EarSwitch
                     Check(device.OpenPropertyStore(0, out store));
                     Endpoint e = new Endpoint();
                     e.FilterId = filterId;
-                    e.Address = AddressFrom(filterId, ReadGuid(store, new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), 2));
-                    if (e.Address == 0)
-                    {
-                        Log.Write("no address for " + filterId);
-                        continue;
-                    }
+                    e.Container = ReadGuid(store, new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), 2);
+                    e.Address = AddressFrom(filterId, e.Container);
                     e.FriendlyName = ReadString(store, new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14) ?? "藍牙耳機";
                     int state;
                     Check(device.GetState(out state));
@@ -187,6 +203,14 @@ namespace EarSwitch
                 catch (COMException x) { Log.Write("endpoint " + i + ": " + x.Message); }
                 catch (InvalidCastException x) { Log.Write("endpoint " + i + ": " + x.Message); }
             }
+            // The hands-free side often has no address of its own, but shares its container id with the stereo side.
+            Dictionary<Guid, long> addresses = new Dictionary<Guid, long>();
+            foreach (Endpoint e in all)
+                if (e.Address != 0 && e.Container != Guid.Empty) addresses[e.Container] = e.Address;
+            foreach (Endpoint e in all)
+                if (e.Address == 0 && !addresses.TryGetValue(e.Container, out e.Address))
+                    Log.Write("no address for " + e.FilterId);
+            all.RemoveAll(delegate(Endpoint e) { return e.Address == 0; });
             return all;
         }
 
@@ -197,7 +221,7 @@ namespace EarSwitch
 
         /// <summary>
         /// The headphones' address. The stereo driver has it in its device path; the hands-free one does not,
-        /// but Windows gives every Bluetooth device a container id that ends in its address.
+        /// but on some computers Windows gives the device a container id that ends in its address.
         /// </summary>
         public static long AddressFrom(string filterId, Guid container)
         {
